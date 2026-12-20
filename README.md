@@ -10,6 +10,11 @@ npm run dev
 
 Ouvrir `http://localhost:5173`.
 
+## Site publié
+
+Après le déploiement GitHub Pages, le site sera disponible sur
+`https://rybloxhistoire-collab.github.io/Ryblox-Studio-/`.
+
 ## Commandes
 
 - `npm run dev` : lance l'éditeur en mode développement
