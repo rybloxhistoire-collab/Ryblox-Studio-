@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildRig, jointRotationX, type Box, type Part } from './core/rig';
 import { DEFAULT_LOOK, FACES, HATS, type CharacterLook, type Face, type Hat } from './core/model';
-import { createCaptionSegments, createScript, toWebVtt } from './shorts-core';
+import { createActionSegments, createCaptionSegments, createCastFromText, createScript, toSrt } from './shorts-core';
 import './style.css';
 
 const icons = {
@@ -79,6 +79,10 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         </div>
         <p class="help-copy">Compose une mini-histoire originale, ses sous-titres et une vidéo avec musique synthétisée.</p>
         <div class="control-group">
+          <label class="control-label" for="main-character">Personnage principal</label>
+          <input class="text-field" id="main-character" maxlength="32" value="Alex" />
+        </div>
+        <div class="control-group">
           <label class="control-label" for="short-topic">Idée de la vidéo</label>
           <input class="text-field" id="short-topic" maxlength="100" value="une rue qui se réveille après la pluie" />
         </div>
@@ -104,18 +108,19 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
           <textarea class="text-field script-field" id="short-script" rows="7"></textarea>
         </div>
         <div class="control-group">
-          <label class="control-label" for="short-audio">Voix ou audio personnel (facultatif)</label>
+          <label class="control-label" for="short-audio">Narration ElevenLabs (MP3, facultatif)</label>
           <input class="text-field file-field" id="short-audio" type="file" accept="audio/*" />
-          <span class="field-note">Sans fichier, la vidéo utilise une musique instrumentale originale. La voix navigateur est un aperçu uniquement.</span>
+          <span class="field-note">Génère et télécharge la narration dans ElevenLabs, puis importe-la ici. Sans fichier, une musique instrumentale originale est créée. La voix navigateur est un aperçu uniquement.</span>
         </div>
         <div class="creator-buttons">
           <button class="segment" id="preview-voice">Écouter le texte</button>
           <button class="segment" id="download-script">Télécharger le script</button>
-          <button class="segment" id="download-captions">Télécharger les sous-titres (.vtt)</button>
+          <button class="segment" id="download-captions">Télécharger les sous-titres (.srt)</button>
         </div>
         <button class="action primary full-action export-action" id="export-short">${icons.download}<span>Générer la vidéo avec audio</span></button>
-        <p class="field-note">Export vidéo WebM avec sous-titres intégrés. Une API d’IA/voix externe n’est pas configurée ; aucun texte n’est envoyé à un service tiers.</p>
+        <p class="field-note">Tout le rendu est local : WebGL, cible 1080×1920 à 60 i/s. La cadence réelle dépend de ton appareil et de ton navigateur.</p>
         <div class="export-status" id="export-status" role="status" aria-live="polite"></div>
+        <p class="field-note" id="cast-summary"></p>
       </div>
     </aside>
 
@@ -342,8 +347,8 @@ document.querySelector('#play')!.addEventListener('click', (event) => {
 });
 
 const shortCanvas = document.querySelector<HTMLCanvasElement>('#short-canvas')!;
-shortCanvas.width = 720;
-shortCanvas.height = 1280;
+shortCanvas.width = 1080;
+shortCanvas.height = 1920;
 const shortContext = shortCanvas.getContext('2d');
 const shortVideo = document.querySelector<HTMLVideoElement>('#short-video')!;
 const shortScript = document.querySelector<HTMLTextAreaElement>('#short-script')!;
@@ -352,9 +357,12 @@ const shortDuration = document.querySelector<HTMLSelectElement>('#short-duration
 const shortMood = document.querySelector<HTMLSelectElement>('#short-mood')!;
 const exportStatus = document.querySelector<HTMLElement>('#export-status')!;
 const shortAudioInput = document.querySelector<HTMLInputElement>('#short-audio')!;
+const mainCharacterInput = document.querySelector<HTMLInputElement>('#main-character')!;
+const castSummary = document.querySelector<HTMLElement>('#cast-summary')!;
 let creatorMode = false;
 let recording = false;
 let exportedVideoUrl = '';
+let shortElapsed = 0;
 shortScript.value = createScript(shortTopic.value, shortMood.value);
 
 function showExportStatus(message: string, isError = false) {
@@ -364,6 +372,15 @@ function showExportStatus(message: string, isError = false) {
 
 function getCaptionSegments() {
   return createCaptionSegments(shortScript.value, Number(shortDuration.value));
+}
+
+function getCast() {
+  return createCastFromText(shortScript.value, mainCharacterInput.value);
+}
+
+function updateCastSummary() {
+  const cast = getCast();
+  castSummary.textContent = `Distribution : ${cast.map((character) => `${character.name} (${character.role})`).join(', ') || 'personnage principal uniquement'}.`;
 }
 
 function wrapCanvasText(text: string, x: number, y: number, maxWidth: number, lineHeight: number) {
@@ -388,10 +405,12 @@ function wrapCanvasText(text: string, x: number, y: number, maxWidth: number, li
 function drawShortFrame(elapsed: number) {
   if (!shortContext) return;
   const ctx = shortContext;
-  const width = shortCanvas.width;
-  const height = shortCanvas.height;
+  ctx.setTransform(shortCanvas.width / 720, 0, 0, shortCanvas.height / 1280, 0, 0);
+  const width = 720;
+  const height = 1280;
   const duration = Number(shortDuration.value) || 30;
   const time = Math.max(0, Math.min(elapsed, duration));
+  shortElapsed = time;
 
   const background = ctx.createLinearGradient(0, 0, width, height);
   background.addColorStop(0, '#171b2d');
@@ -426,6 +445,31 @@ function drawShortFrame(elapsed: number) {
     ctx.drawImage(source, cropX, 0, cropWidth, source.height, 32, targetY, width - 64, targetHeight);
     ctx.restore();
   }
+
+  const cast = getCast();
+  cast.slice(1).forEach((character, index) => {
+    const x = index === 0 ? 105 : width - 105;
+    const y = 770;
+    const bob = Math.sin(time * 4 + index) * 8;
+    ctx.fillStyle = character.shirt;
+    ctx.fillRect(x - 30, y - 70 + bob, 60, 90);
+    ctx.fillStyle = character.skin;
+    ctx.beginPath();
+    ctx.arc(x, y - 95 + bob, 27, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = character.hair;
+    ctx.beginPath();
+    ctx.arc(x, y - 105 + bob, 27, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(7, 8, 12, .72)';
+    ctx.beginPath();
+    ctx.roundRect(x - 62, y + 28, 124, 34, 12);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = '700 17px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(character.name, x, y + 51);
+  });
 
   const caption = getCaptionSegments().find((segment) => time >= segment.start && time < segment.end);
   if (caption) {
@@ -510,7 +554,7 @@ document.querySelector('#download-script')!.addEventListener('click', () => {
 });
 
 document.querySelector('#download-captions')!.addEventListener('click', () => {
-  downloadBlob(new Blob([toWebVtt(getCaptionSegments())], { type: 'text/vtt;charset=utf-8' }), 'ryblox-sous-titres.vtt');
+  downloadBlob(new Blob([toSrt(getCaptionSegments())], { type: 'text/plain;charset=utf-8' }), 'ryblox-sous-titres.srt');
 });
 
 document.querySelector('#export-short')!.addEventListener('click', async (event) => {
@@ -522,7 +566,7 @@ document.querySelector('#export-short')!.addEventListener('click', async (event)
   }
 
   const duration = Number(shortDuration.value);
-  const videoStream = shortCanvas.captureStream(30);
+  const videoStream = shortCanvas.captureStream(60);
   const audioContext = new AudioContext();
   const audioDestination = audioContext.createMediaStreamDestination();
   let audioElement: HTMLAudioElement | undefined;
@@ -622,8 +666,8 @@ document.querySelector('#export-short')!.addEventListener('click', async (event)
       shortVideo.load();
       downloadBlob(blob, 'ryblox-short.webm');
       showExportStatus(audioRecorder
-        ? 'Vidéo et piste audio prêtes. Les sous-titres sont intégrés à la vidéo.'
-        : 'Vidéo prête avec son et sous-titres intégrés. Ce navigateur ne permet pas de télécharger la piste audio séparément.');
+        ? 'Vidéo 1080×1920 prête (cible 60 i/s), piste audio séparée et sous-titres intégrés.'
+        : 'Vidéo 1080×1920 prête (cible 60 i/s) avec son et sous-titres intégrés. Ce navigateur ne permet pas de télécharger la piste audio séparément.');
       recording = false;
       exportButton.disabled = false;
       if (audioRecorder?.state === 'recording') audioRecorder.stop();
@@ -651,6 +695,10 @@ document.querySelector('#export-short')!.addEventListener('click', async (event)
   }
 });
 
+mainCharacterInput.addEventListener('input', updateCastSummary);
+shortScript.addEventListener('input', updateCastSummary);
+updateCastSummary();
+
 function drawLivePreview() {
   if (creatorMode && !recording && !shortVideo.hidden) {
     requestAnimationFrame(drawLivePreview);
@@ -673,7 +721,30 @@ function resize() {
 
 function animate() {
   const elapsed = performance.now() / 1000;
-  if (animationEnabled) {
+  if (creatorMode) {
+    const action = createActionSegments(shortScript.value, Number(shortDuration.value))
+      .find((segment) => shortElapsed >= segment.start && shortElapsed < segment.end)?.action ?? 'idle';
+    const phase = shortElapsed * (action === 'run' ? 13 : 7);
+    rigRoot.position.y = action === 'jump' ? Math.max(0, Math.sin(phase) * .5) : action === 'fall' ? -.15 : 0;
+    rigRoot.rotation.y = action === 'turn' ? Math.sin(phase) * .7 : action === 'dance' ? Math.sin(phase) * .25 : 0;
+    rigRoot.children.forEach((child) => {
+      const joint = child.userData.joint;
+      if (!joint) return;
+      const side = joint.startsWith('left') ? 1 : -1;
+      const leg = joint.endsWith('Leg');
+      const walking = action === 'walk' || action === 'run';
+      const degrees = walking
+        ? Math.sin(phase) * (action === 'run' ? 34 : 24) * (leg ? side : -side)
+        : action === 'wave' && joint === 'rightArm'
+          ? -72 + Math.sin(phase) * 15
+          : action === 'point' && joint === 'rightArm'
+            ? -62
+            : action === 'dance' && !leg
+              ? Math.sin(phase) * 55 * side
+              : 0;
+      child.rotation.x = jointRotationX(joint, degrees) * Math.PI / 180;
+    });
+  } else if (animationEnabled) {
     rigRoot.children.forEach((child) => {
       const joint = child.userData.joint;
       if (joint === 'leftArm' || joint === 'rightArm' || joint === 'leftLeg' || joint === 'rightLeg') {
@@ -684,6 +755,8 @@ function animate() {
       }
     });
   } else {
+    rigRoot.position.y = 0;
+    rigRoot.rotation.y = 0;
     rigRoot.children.forEach((child) => { child.rotation.x = 0; });
   }
   controls.update();
