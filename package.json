@@ -8,7 +8,9 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "local:build": "npm run build",
+    "local:serve": "python3 -m server.local_server"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",

@@ -118,7 +118,11 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
           <button class="segment" id="download-captions">Télécharger les sous-titres (.srt)</button>
         </div>
         <button class="action primary full-action export-action" id="export-short">${icons.download}<span>Générer la vidéo avec audio</span></button>
-        <p class="field-note">Tout le rendu est local : WebGL, cible 1080×1920 à 60 i/s. La cadence réelle dépend de ton appareil et de ton navigateur.</p>
+        <button class="segment full-action" id="preview-pillow">Prévisualiser les scènes (moteur local)</button>
+        <button class="segment full-action" id="export-pillow">Générer MP4 avec Pillow (local)</button>
+        <img id="pillow-preview" class="pillow-preview" alt="Planche de prévisualisation des scènes" hidden />
+        <p id="pillow-warnings" class="field-note pillow-warnings" aria-live="polite"></p>
+        <p class="field-note">Le rendu navigateur est en 1080×1920, cible 60 i/s. Le moteur Pillow local exporte en 720×1280 à 30 i/s et nécessite Python, Pillow et FFmpeg.</p>
         <div class="export-status" id="export-status" role="status" aria-live="polite"></div>
         <p class="field-note" id="cast-summary"></p>
       </div>
@@ -555,6 +559,126 @@ document.querySelector('#download-script')!.addEventListener('click', () => {
 
 document.querySelector('#download-captions')!.addEventListener('click', () => {
   downloadBlob(new Blob([toSrt(getCaptionSegments())], { type: 'text/plain;charset=utf-8' }), 'ryblox-sous-titres.srt');
+});
+
+const pillowPreview = document.querySelector<HTMLImageElement>('#pillow-preview')!;
+const pillowWarnings = document.querySelector<HTMLElement>('#pillow-warnings')!;
+const previewPillowButton = document.querySelector<HTMLButtonElement>('#preview-pillow')!;
+const exportPillowButton = document.querySelector<HTMLButtonElement>('#export-pillow')!;
+
+async function pillowPayload() {
+  const uploadedAudio = shortAudioInput.files?.[0];
+  let audioBase64 = '';
+  if (uploadedAudio) {
+    if (uploadedAudio.size > 24_000_000) throw new Error('Le fichier audio doit faire moins de 24 Mo.');
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener('load', () => resolve(String(reader.result)));
+      reader.addEventListener('error', () => reject(new Error('Impossible de lire le fichier audio.')));
+      reader.readAsDataURL(uploadedAudio);
+    });
+    audioBase64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+  }
+  return {
+    title: shortTopic.value.trim() || 'Histoire originale',
+    script: shortScript.value,
+    duration: Number(shortDuration.value),
+    captions: getCaptionSegments(),
+    cast: getCast().map((character) => ({
+      name: character.name,
+      role: character.role,
+      look: {
+        skin: character.skin,
+        hair: character.hair,
+        shirt: character.shirt,
+        pants: character.pants,
+        shoes: character.shoes,
+      },
+    })),
+    audioBase64,
+  };
+}
+
+async function readPillowError(response: Response) {
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || `Le moteur local a répondu avec le code ${response.status}.`);
+  return result;
+}
+
+function isLocalPillowSite() {
+  return ['localhost', '127.0.0.1'].includes(location.hostname) && location.port === '8765';
+}
+
+previewPillowButton.addEventListener('click', async () => {
+  if (!isLocalPillowSite()) {
+    showExportStatus('Le rendu Pillow fonctionne uniquement depuis le site local : http://127.0.0.1:8765/. Consulte les étapes dans README.md.', true);
+    return;
+  }
+  previewPillowButton.disabled = true;
+  showExportStatus('Création de la planche de prévisualisation…');
+  try {
+    const response = await fetch('/api/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(await pillowPayload()),
+    });
+    const result = await readPillowError(response);
+    pillowPreview.src = `data:image/png;base64,${result.imageBase64}`;
+    pillowPreview.hidden = false;
+    pillowWarnings.textContent = result.warnings.length
+      ? result.warnings.join('\n')
+      : 'Aucun problème de cadrage détecté.';
+    showExportStatus(result.warnings.length
+      ? `Aperçu prêt avec ${result.warnings.length} avertissement(s) de cadrage.`
+      : 'Aperçu prêt : aucun problème de cadrage détecté.');
+  } catch (error) {
+    showExportStatus(error instanceof Error
+      ? `${error.message} Pour le moteur Pillow, ouvre le site local sur http://127.0.0.1:8765/.`
+      : 'Impossible de prévisualiser les scènes.', true);
+  } finally {
+    previewPillowButton.disabled = false;
+  }
+});
+
+exportPillowButton.addEventListener('click', async () => {
+  if (!isLocalPillowSite()) {
+    showExportStatus('Le rendu Pillow fonctionne uniquement depuis le site local : http://127.0.0.1:8765/. Consulte les étapes dans README.md.', true);
+    return;
+  }
+  exportPillowButton.disabled = true;
+  showExportStatus('Rendu Pillow en cours… les scènes terminées sont sauvegardées pour pouvoir reprendre.');
+  try {
+    const response = await fetch('/api/render', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(await pillowPayload()),
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || `Le moteur local a répondu avec le code ${response.status}.`);
+    }
+    const warnings = JSON.parse(response.headers.get('X-Render-Warnings') || '[]') as string[];
+    pillowWarnings.textContent = warnings.length
+      ? warnings.join('\n')
+      : 'Aucun problème de cadrage détecté.';
+    const blob = await response.blob();
+    if (exportedVideoUrl) URL.revokeObjectURL(exportedVideoUrl);
+    exportedVideoUrl = URL.createObjectURL(blob);
+    shortVideo.src = exportedVideoUrl;
+    shortVideo.hidden = false;
+    shortCanvas.hidden = true;
+    shortVideo.load();
+    downloadBlob(blob, 'ryblox-short.mp4');
+    showExportStatus(warnings.length
+      ? `MP4 prêt en 720×1280/30 i/s. ${warnings.length} avertissement(s) à vérifier dans la prévisualisation.`
+      : 'MP4 prêt en 720×1280/30 i/s. Les scènes sont sauvegardées localement.');
+  } catch (error) {
+    showExportStatus(error instanceof Error
+      ? `${error.message} Vérifie que le moteur local est démarré sur http://127.0.0.1:8765/.`
+      : 'Impossible de rendre la vidéo.', true);
+  } finally {
+    exportPillowButton.disabled = false;
+  }
 });
 
 document.querySelector('#export-short')!.addEventListener('click', async (event) => {
