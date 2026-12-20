@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildRig, jointRotationX, type Box, type Part } from './core/rig';
 import { DEFAULT_LOOK, FACES, HATS, type CharacterLook, type Face, type Hat } from './core/model';
+import { createCaptionSegments, createScript, toWebVtt } from './shorts-core';
 import './style.css';
 
 const icons = {
@@ -15,6 +16,7 @@ const icons = {
   pause: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>',
   move: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M3 12h18m-9-9-3 3m3-3 3 3M3 12l3-3m-3 3 3 3m15-3-3-3m3 3-3 3m-6 6-3-3m3 3 3-3"/></svg>',
+  video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>',
 };
 
 let look: CharacterLook = { ...DEFAULT_LOOK };
@@ -26,21 +28,20 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <aside class="rail">
       <div class="brand">R</div>
       <nav class="rail-nav" aria-label="Navigation">
-        <button class="rail-button active" title="Personnage">${icons.person}</button>
-        <button class="rail-button" title="Objet">${icons.cube}</button>
-        <button class="rail-button" title="Couleurs">${icons.palette}</button>
-        <button class="rail-button" title="Réglages">${icons.settings}</button>
+        <button class="rail-button active" data-mode="editor" title="Personnage">${icons.person}</button>
+        <button class="rail-button" data-mode="shorts" title="Créer un short">${icons.video}</button>
       </nav>
       <div class="rail-spacer"></div>
       <div class="avatar-mini" title="Profil"></div>
     </aside>
 
     <aside class="panel">
-      <div class="panel-head">
+      <div class="panel-head" id="editor-head">
         <div><div class="eyebrow">Éditeur</div><h1>Personnage</h1></div>
         <button class="icon-button" id="reset" title="Réinitialiser">${icons.undo}</button>
       </div>
 
+      <div id="editor-controls">
       <div class="control-group">
         <div class="control-label"><span>Couleur du visage</span><output id="skin-output">${look.skin}</output></div>
         <div class="swatches" id="skin-swatches"></div>
@@ -69,10 +70,59 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         <div class="control-label"><span>Angle de vue</span><output id="angle-output">35°</output></div>
         <input class="range" id="angle" type="range" min="-180" max="180" value="35" />
       </div>
+      </div>
+
+      <div id="shorts-controls" hidden>
+        <div class="panel-head shorts-head">
+          <div><div class="eyebrow">Créateur vidéo</div><h1>Short vertical</h1></div>
+          <span class="format-chip">9:16</span>
+        </div>
+        <p class="help-copy">Compose une mini-histoire originale, ses sous-titres et une vidéo avec musique synthétisée.</p>
+        <div class="control-group">
+          <label class="control-label" for="short-topic">Idée de la vidéo</label>
+          <input class="text-field" id="short-topic" maxlength="100" value="une rue qui se réveille après la pluie" />
+        </div>
+        <div class="control-group">
+          <label class="control-label" for="short-mood">Ambiance du récit</label>
+          <select class="text-field" id="short-mood">
+            <option value="cinematique">Cinématique urbaine</option>
+            <option value="mystere">Mystère</option>
+            <option value="nostalgie">Nostalgique</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <label class="control-label" for="short-duration">Durée</label>
+          <select class="text-field" id="short-duration">
+            <option value="15">15 secondes</option>
+            <option value="30" selected>30 secondes</option>
+            <option value="45">45 secondes</option>
+          </select>
+        </div>
+        <button class="action primary full-action" id="generate-script">Générer le script</button>
+        <div class="control-group script-group">
+          <label class="control-label" for="short-script">Script modifiable</label>
+          <textarea class="text-field script-field" id="short-script" rows="7"></textarea>
+        </div>
+        <div class="control-group">
+          <label class="control-label" for="short-audio">Voix ou audio personnel (facultatif)</label>
+          <input class="text-field file-field" id="short-audio" type="file" accept="audio/*" />
+          <span class="field-note">Sans fichier, la vidéo utilise une musique instrumentale originale. La voix navigateur est un aperçu uniquement.</span>
+        </div>
+        <div class="creator-buttons">
+          <button class="segment" id="preview-voice">Écouter le texte</button>
+          <button class="segment" id="download-script">Télécharger le script</button>
+          <button class="segment" id="download-captions">Télécharger les sous-titres (.vtt)</button>
+        </div>
+        <button class="action primary full-action export-action" id="export-short">${icons.download}<span>Générer la vidéo avec audio</span></button>
+        <p class="field-note">Export vidéo WebM avec sous-titres intégrés. Une API d’IA/voix externe n’est pas configurée ; aucun texte n’est envoyé à un service tiers.</p>
+        <div class="export-status" id="export-status" role="status" aria-live="polite"></div>
+      </div>
     </aside>
 
     <section class="stage">
       <canvas id="canvas"></canvas>
+      <canvas id="short-canvas" hidden></canvas>
+      <video id="short-video" controls playsinline hidden></video>
       <div class="stage-toolbar">
         <button class="tool active" title="Déplacer">${icons.move}</button>
         <button class="tool" title="Tourner">${icons.undo}</button>
@@ -243,7 +293,10 @@ document.querySelectorAll<HTMLButtonElement>('[data-face]').forEach((button) => 
 document.querySelector<HTMLInputElement>('#angle')!.addEventListener('input', (event) => {
   const value = Number((event.target as HTMLInputElement).value);
   document.querySelector<HTMLOutputElement>('#angle-output')!.textContent = `${value}°`;
-  controls.setAzimuthalAngle(THREE.MathUtils.degToRad(value));
+  const radius = camera.position.distanceTo(controls.target);
+  const polar = controls.getPolarAngle();
+  camera.position.setFromSphericalCoords(radius, polar, THREE.MathUtils.degToRad(value)).add(controls.target);
+  controls.update();
 });
 
 document.querySelector('#reset')!.addEventListener('click', () => {
@@ -287,6 +340,329 @@ document.querySelector('#play')!.addEventListener('click', (event) => {
   document.querySelector<HTMLElement>('#animation-name')!.textContent = activeAnimation;
   (event.currentTarget as HTMLButtonElement).innerHTML = animationEnabled ? icons.pause : icons.play;
 });
+
+const shortCanvas = document.querySelector<HTMLCanvasElement>('#short-canvas')!;
+shortCanvas.width = 720;
+shortCanvas.height = 1280;
+const shortContext = shortCanvas.getContext('2d');
+const shortVideo = document.querySelector<HTMLVideoElement>('#short-video')!;
+const shortScript = document.querySelector<HTMLTextAreaElement>('#short-script')!;
+const shortTopic = document.querySelector<HTMLInputElement>('#short-topic')!;
+const shortDuration = document.querySelector<HTMLSelectElement>('#short-duration')!;
+const shortMood = document.querySelector<HTMLSelectElement>('#short-mood')!;
+const exportStatus = document.querySelector<HTMLElement>('#export-status')!;
+const shortAudioInput = document.querySelector<HTMLInputElement>('#short-audio')!;
+let creatorMode = false;
+let recording = false;
+let exportedVideoUrl = '';
+shortScript.value = createScript(shortTopic.value, shortMood.value);
+
+function showExportStatus(message: string, isError = false) {
+  exportStatus.textContent = message;
+  exportStatus.classList.toggle('error', isError);
+}
+
+function getCaptionSegments() {
+  return createCaptionSegments(shortScript.value, Number(shortDuration.value));
+}
+
+function wrapCanvasText(text: string, x: number, y: number, maxWidth: number, lineHeight: number) {
+  if (!shortContext) return y;
+  const words = text.split(/\s+/u);
+  let line = '';
+  let row = 0;
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (shortContext.measureText(candidate).width > maxWidth && line) {
+      shortContext.fillText(line, x, y + row * lineHeight);
+      line = word;
+      row += 1;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) shortContext.fillText(line, x, y + row * lineHeight);
+  return y + (row + 1) * lineHeight;
+}
+
+function drawShortFrame(elapsed: number) {
+  if (!shortContext) return;
+  const ctx = shortContext;
+  const width = shortCanvas.width;
+  const height = shortCanvas.height;
+  const duration = Number(shortDuration.value) || 30;
+  const time = Math.max(0, Math.min(elapsed, duration));
+
+  const background = ctx.createLinearGradient(0, 0, width, height);
+  background.addColorStop(0, '#171b2d');
+  background.addColorStop(.52, '#11131d');
+  background.addColorStop(1, '#282037');
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.fillStyle = 'rgba(111, 130, 255, .16)';
+  ctx.beginPath();
+  ctx.arc(570, 360, 240 + Math.sin(time * 1.3) * 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#aeb8ff';
+  ctx.font = '700 24px Inter, system-ui, sans-serif';
+  ctx.fillText('RYBLOX SHORTS · HISTOIRE ORIGINALE', width / 2, 72);
+  ctx.fillStyle = '#fff';
+  ctx.font = '800 48px Inter, system-ui, sans-serif';
+  wrapCanvasText(shortTopic.value.trim() || 'Une histoire en ville', width / 2, 130, width - 84, 58);
+
+  const source = renderer.domElement;
+  if (source.width > 0 && source.height > 0) {
+    const targetY = 250;
+    const targetHeight = 660;
+    const cropWidth = Math.min(source.width, source.height * (width / targetHeight));
+    const cropX = (source.width - cropWidth) / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(32, targetY, width - 64, targetHeight, 30);
+    ctx.clip();
+    ctx.drawImage(source, cropX, 0, cropWidth, source.height, 32, targetY, width - 64, targetHeight);
+    ctx.restore();
+  }
+
+  const caption = getCaptionSegments().find((segment) => time >= segment.start && time < segment.end);
+  if (caption) {
+    ctx.fillStyle = 'rgba(7, 8, 12, .78)';
+    ctx.beginPath();
+    ctx.roundRect(40, 956, width - 80, 190, 24);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = '800 39px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    wrapCanvasText(caption.text, width / 2, 1030, width - 128, 52);
+  }
+
+  ctx.fillStyle = 'rgba(255,255,255,.62)';
+  ctx.font = '600 19px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('FAIS DÉFILER POUR LA SUITE', width / 2, 1200);
+  ctx.fillStyle = 'rgba(255,255,255,.18)';
+  ctx.fillRect(60, 1230, width - 120, 6);
+  ctx.fillStyle = '#8394ff';
+  ctx.fillRect(60, 1230, (width - 120) * (time / duration), 6);
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((button) => {
+  button.addEventListener('click', () => {
+    creatorMode = button.dataset.mode === 'shorts';
+    document.querySelectorAll('[data-mode]').forEach((item) => item.classList.remove('active'));
+    button.classList.add('active');
+    document.querySelector('#editor-head')!.toggleAttribute('hidden', creatorMode);
+    document.querySelector('#editor-controls')!.toggleAttribute('hidden', creatorMode);
+    document.querySelector('#shorts-controls')!.toggleAttribute('hidden', !creatorMode);
+    document.querySelector('.app')!.classList.toggle('creator-mode', creatorMode);
+    shortCanvas.hidden = !creatorMode;
+    if (!creatorMode) {
+      shortVideo.pause();
+      shortVideo.hidden = true;
+      shortCanvas.hidden = true;
+    }
+  });
+});
+
+document.querySelector('#generate-script')!.addEventListener('click', () => {
+  shortScript.value = createScript(shortTopic.value, shortMood.value);
+  shortVideo.hidden = true;
+  shortCanvas.hidden = false;
+  showExportStatus('Script prêt : modifie le texte si tu veux, puis exporte.');
+});
+
+shortScript.addEventListener('input', () => {
+  shortVideo.hidden = true;
+  shortCanvas.hidden = false;
+});
+shortTopic.addEventListener('input', () => {
+  shortVideo.hidden = true;
+  shortCanvas.hidden = false;
+});
+
+document.querySelector('#preview-voice')!.addEventListener('click', () => {
+  if (!('speechSynthesis' in window)) {
+    showExportStatus('La lecture vocale n’est pas prise en charge par ce navigateur.', true);
+    return;
+  }
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(shortScript.value);
+  utterance.lang = 'fr-FR';
+  utterance.rate = 1;
+  window.speechSynthesis.speak(utterance);
+  showExportStatus('Lecture vocale en cours. Pour intégrer ta voix à la vidéo, importe un fichier audio.');
+});
+
+document.querySelector('#download-script')!.addEventListener('click', () => {
+  downloadBlob(new Blob([shortScript.value], { type: 'text/plain;charset=utf-8' }), 'ryblox-script.txt');
+});
+
+document.querySelector('#download-captions')!.addEventListener('click', () => {
+  downloadBlob(new Blob([toWebVtt(getCaptionSegments())], { type: 'text/vtt;charset=utf-8' }), 'ryblox-sous-titres.vtt');
+});
+
+document.querySelector('#export-short')!.addEventListener('click', async (event) => {
+  const exportButton = event.currentTarget as HTMLButtonElement;
+  if (recording) return;
+  if (!shortContext || !shortCanvas.captureStream || !('MediaRecorder' in window)) {
+    showExportStatus('L’export vidéo n’est pas pris en charge par ce navigateur. Essaie avec Chrome ou Edge.', true);
+    return;
+  }
+
+  const duration = Number(shortDuration.value);
+  const videoStream = shortCanvas.captureStream(30);
+  const audioContext = new AudioContext();
+  const audioDestination = audioContext.createMediaStreamDestination();
+  let audioElement: HTMLAudioElement | undefined;
+  let audioUrl = '';
+  let musicTimer = 0;
+  let step = 0;
+
+  const playTone = (frequency: number, length: number, volume: number, type: OscillatorType) => {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    const now = audioContext.currentTime;
+    oscillator.type = type;
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(.0001, now);
+    gain.gain.exponentialRampToValueAtTime(volume, now + .025);
+    gain.gain.exponentialRampToValueAtTime(.0001, now + length);
+    oscillator.connect(gain);
+    gain.connect(audioDestination);
+    oscillator.start(now);
+    oscillator.stop(now + length + .03);
+  };
+
+  try {
+    await audioContext.resume();
+    const uploadedAudio = shortAudioInput.files?.[0];
+    if (uploadedAudio) {
+      audioUrl = URL.createObjectURL(uploadedAudio);
+      audioElement = new Audio(audioUrl);
+      audioElement.loop = true;
+      const source = audioContext.createMediaElementSource(audioElement);
+      source.connect(audioDestination);
+      await audioElement.play();
+    } else {
+      const notes = [220, 261.63, 293.66, 349.23, 392, 440, 392, 329.63];
+      musicTimer = window.setInterval(() => {
+        const note = notes[(step * 3 + Math.floor(step / 4)) % notes.length];
+        playTone(note, .38, .08, 'sine');
+        if (step % 2 === 0) playTone(note / 2, .5, .08, 'triangle');
+        if (step % 4 === 0) playTone(55, .14, .12, 'sine');
+        step += 1;
+      }, 430);
+    }
+
+    const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+      .find((candidate) => MediaRecorder.isTypeSupported(candidate));
+    if (!mimeType) throw new Error('Ce navigateur ne propose pas de format vidéo WebM compatible.');
+    const audioMimeType = ['audio/webm;codecs=opus', 'audio/webm']
+      .find((candidate) => MediaRecorder.isTypeSupported(candidate));
+
+    const stream = new MediaStream([
+      ...videoStream.getVideoTracks(),
+      ...audioDestination.stream.getAudioTracks(),
+    ]);
+    const recorder = new MediaRecorder(stream, { mimeType });
+    const audioRecorder = audioMimeType
+      ? new MediaRecorder(audioDestination.stream, { mimeType: audioMimeType })
+      : undefined;
+    const chunks: BlobPart[] = [];
+    const audioChunks: BlobPart[] = [];
+    recorder.addEventListener('dataavailable', (dataEvent) => {
+      if (dataEvent.data.size) chunks.push(dataEvent.data);
+    });
+    audioRecorder?.addEventListener('dataavailable', (dataEvent) => {
+      if (dataEvent.data.size) audioChunks.push(dataEvent.data);
+    });
+
+    const cleanupExport = () => {
+      if (musicTimer) window.clearInterval(musicTimer);
+      audioElement?.pause();
+      void audioContext.close();
+      videoStream.getTracks().forEach((track) => track.stop());
+      audioDestination.stream.getTracks().forEach((track) => track.stop());
+      stream.getTracks().forEach((track) => track.stop());
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+    };
+    audioRecorder?.addEventListener('stop', () => {
+      if (audioMimeType && audioChunks.length) {
+        downloadBlob(new Blob(audioChunks, { type: audioMimeType }), 'ryblox-audio.webm');
+      }
+      cleanupExport();
+    }, { once: true });
+
+    recording = true;
+    exportButton.disabled = true;
+    shortVideo.pause();
+    shortVideo.hidden = true;
+    shortCanvas.hidden = false;
+    const started = performance.now();
+    showExportStatus('Enregistrement en cours… garde cette page ouverte jusqu’à la fin.');
+    recorder.addEventListener('stop', () => {
+      const blob = new Blob(chunks, { type: mimeType });
+      if (exportedVideoUrl) URL.revokeObjectURL(exportedVideoUrl);
+      exportedVideoUrl = URL.createObjectURL(blob);
+      shortVideo.src = exportedVideoUrl;
+      shortVideo.hidden = false;
+      shortCanvas.hidden = true;
+      shortVideo.load();
+      downloadBlob(blob, 'ryblox-short.webm');
+      showExportStatus(audioRecorder
+        ? 'Vidéo et piste audio prêtes. Les sous-titres sont intégrés à la vidéo.'
+        : 'Vidéo prête avec son et sous-titres intégrés. Ce navigateur ne permet pas de télécharger la piste audio séparément.');
+      recording = false;
+      exportButton.disabled = false;
+      if (audioRecorder?.state === 'recording') audioRecorder.stop();
+      else cleanupExport();
+    }, { once: true });
+
+    recorder.start(250);
+    audioRecorder?.start(250);
+    const renderExport = () => {
+      if (!recording) return;
+      drawShortFrame((performance.now() - started) / 1000);
+      if ((performance.now() - started) / 1000 < duration) requestAnimationFrame(renderExport);
+      else recorder.stop();
+    };
+    renderExport();
+  } catch (error) {
+    if (musicTimer) window.clearInterval(musicTimer);
+    audioElement?.pause();
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    await audioContext.close();
+    recording = false;
+    exportButton.disabled = false;
+    videoStream.getTracks().forEach((track) => track.stop());
+    showExportStatus(error instanceof Error ? error.message : 'Impossible de créer la vidéo.', true);
+  }
+});
+
+function drawLivePreview() {
+  if (creatorMode && !recording && !shortVideo.hidden) {
+    requestAnimationFrame(drawLivePreview);
+    return;
+  }
+  if (creatorMode && !recording && !shortCanvas.hidden) {
+    const duration = Number(shortDuration.value) || 30;
+    drawShortFrame((performance.now() / 1000) % duration);
+  }
+  requestAnimationFrame(drawLivePreview);
+}
+drawLivePreview();
 
 function resize() {
   const rect = canvas.parentElement!.getBoundingClientRect();
